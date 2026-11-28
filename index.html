@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Colorful Interactive ASCII Portrait — Lamiya Esha</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      min-height: 100vh;
+      background: #040404;
+      color: #ffffff;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: manipulation;
+    }
+
+    .hud {
+      position: fixed;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: clamp(6px, 1vw, 10px);
+      max-width: min(94vw, 760px);
+      background: rgba(14, 14, 19, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(10px);
+      padding: clamp(5px, 0.8vh, 8px) clamp(10px, 1.5vw, 16px);
+      border-radius: 999px;
+      font-size: clamp(10px, 1.25vw, 12.5px);
+      color: #e6e6ef;
+      z-index: 10;
+    }
+
+    .hud button {
+      background: rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      padding: clamp(4px, 0.6vh, 6px) clamp(9px, 1.2vw, 13px);
+      border-radius: 999px;
+      font-family: inherit;
+      font-size: inherit;
+      line-height: 1.2;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.2s ease, transform 0.15s ease;
+    }
+
+    .hud button:hover {
+      background: rgba(255, 255, 255, 0.22);
+    }
+
+    .hud button:active {
+      transform: scale(0.97);
+    }
+
+    .hud button.active {
+      background: #ffffff;
+      color: #050505;
+      font-weight: 700;
+    }
+
+    .hud .hint {
+      color: #a4a4b5;
+      padding-left: 4px;
+      white-space: nowrap;
+    }
+
+    @media (max-width: 720px) {
+      .hud .hint {
+        display: none;
+      }
+      .hud {
+        border-radius: 18px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="portraitCanvas"></canvas>
+
+  <div class="hud">
+    <button id="replayBtn" type="button">Replay Intro</button>
+    <button id="zoomBtn" type="button">Face Zoom: OFF</button>
+    <span class="hint">Hover: Wave • Move L/R: Eye Gaze • Click or Z: Face Zoom</span>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("portraitCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const replayBtn = document.getElementById("replayBtn");
+    const zoomBtn = document.getElementById("zoomBtn");
+
+    const glyphs = ["·", ".", ":", "-", "~", "=", "+", "*", "#"];
+    const nameGlyphs = ["·", ".", ":", "-", "=", "+", "*", "#"];
+
+    const sampleCanvas = document.createElement("canvas");
+    const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+
+    const nameSampleCanvas = document.createElement("canvas");
+    const nameSampleCtx = nameSampleCanvas.getContext("2d", { willReadFrequently: true });
+
+    let cols = 160;
+    let rows = 90;
+    let grid = [];
+    let nameParticles = [];
+    let imageLoaded = false;
+    let lastBucketKey = "";
+
+    let frameCount = 0;
+    let introStartFrame = 0;
+    let introDone = false;
+
+    const pointer = {
+      x: -9999,
+      y: -9999,
+      active: false,
+      normX: 0,
+      smoothEyeX: 0
+    };
+
+    let faceZoomEnabled = false;
+    let currentZoom = 1.0;
+    let targetZoom = 1.0;
+
+    const faceFocus = {
+      x: 0.44,
+      y: 0.36
+    };
+
+    const img = new Image();
+    img.src = "portrait.jpg";
+
+    function getViewportSize() {
+      const vv = window.visualViewport;
+      const w = vv ? vv.width : window.innerWidth;
+      const h = vv ? vv.height : window.innerHeight;
+      return {
+        w: Math.max(1, Math.round(w)),
+        h: Math.max(1, Math.round(h))
+      };
+    }
+
+    function getResponsiveCols() {
+      const { w, h } = getViewportSize();
+      const minSide = Math.min(w, h);
+      if (w < 420 || minSide < 360) return 85;
+      if (w < 640) return 110;
+      if (w < 1024) return 140;
+      if (w < 1440) return 168;
+      return 192;
+    }
+
+    img.onload = () => {
+      imageLoaded = true;
+      cols = getResponsiveCols();
+      lastBucketKey = `${cols}`;
+      buildPortraitGrid();
+      buildAsciiNameGrid("Lamiya Esha");
+      startIntro();
+      requestAnimationFrame(render);
+    };
+
+    img.onerror = () => {
+      resizeCanvas();
+      const { w } = getViewportSize();
+      ctx.fillStyle = "#040404";
+      ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+      ctx.fillStyle = "#ff6b6b";
+      ctx.font = `${Math.max(12, Math.min(16, w * 0.03))}px monospace`;
+      ctx.fillText("portrait.jpg লোড করা যায়নি। ফাইলটি index.html-এর পাশেই আছে কি না চেক করুন।", 20, 72);
+    };
+
+    function buildAsciiNameGrid(text) {
+      const nCols = 112;
+      const nRows = 16;
+      nameSampleCanvas.width = nCols;
+      nameSampleCanvas.height = nRows;
+
+      nameSampleCtx.fillStyle = "#000000";
+      nameSampleCtx.fillRect(0, 0, nCols, nRows);
+
+      nameSampleCtx.fillStyle = "#ffffff";
+      nameSampleCtx.font = "900 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+      nameSampleCtx.textAlign = "center";
+      nameSampleCtx.textBaseline = "middle";
+      nameSampleCtx.fillText(text, nCols / 2, nRows / 2 + 0.5);
+
+      const pixels = nameSampleCtx.getImageData(0, 0, nCols, nRows).data;
+      nameParticles = [];
+
+      for (let r = 0; r < nRows; r++) {
+        for (let c = 0; c < nCols; c++) {
+          const idx = (r * nCols + c) * 4;
+          const lum = pixels[idx] / 255;
+          if (lum > 0.18) {
+            const centerDist = Math.abs(r - nRows / 2) / (nRows / 2);
+            const gVal = Math.min(1, Math.max(0.25, lum * (1.05 - centerDist * 0.2)));
+            const gIdx = Math.min(nameGlyphs.length - 1, Math.floor(gVal * nameGlyphs.length));
+
+            nameParticles.push({
+              nx: c / nCols,
+              ny: r / nRows,
+              char: nameGlyphs[gIdx],
+              lum: gVal,
+              delay: (c / nCols) * 32 + (r / nRows) * 10
+            });
+          }
+        }
+      }
+    }
+
+    function startIntro() {
+      introStartFrame = frameCount;
+      introDone = false;
+    }
+
+    function boostSaturationAndBrightness(r, g, b, satBoost = 1.28, brightLift = 32) {
+      const avg = (r + g + b) / 3;
+      let nr = avg + (r - avg) * satBoost + brightLift;
+      let ng = avg + (g - avg) * satBoost + brightLift;
+      let nb = avg + (b - avg) * satBoost + brightLift;
+
+      nr = Math.min(255, Math.max(0, Math.round(nr)));
+      ng = Math.min(255, Math.max(0, Math.round(ng)));
+      nb = Math.min(255, Math.max(0, Math.round(nb)));
+      return [nr, ng, nb];
+    }
+
+    function buildPortraitGrid() {
+      if (!imageLoaded) return;
+
+      const aspect = img.width / img.height;
+      rows = Math.max(45, Math.round((cols / aspect) * 0.48));
+
+      sampleCanvas.width = cols;
+      sampleCanvas.height = rows;
+      sampleCtx.clearRect(0, 0, cols, rows);
+      sampleCtx.drawImage(img, 0, 0, cols, rows);
+
+      const data = sampleCtx.getImageData(0, 0, cols, rows).data;
+      const rawLum = Array.from({ length: rows }, () => new Float32Array(cols));
+      const rawRGB = Array.from({ length: rows }, () =>
+        Array.from({ length: cols }, () => [0, 0, 0])
+      );
+
+      let minL = 1;
+      let maxL = 0;
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const idx = (r * cols + c) * 4;
+          const red = data[idx];
+          const green = data[idx + 1];
+          const blue = data[idx + 2];
+
+          rawRGB[r][c] = [red, green, blue];
+          const lum = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+          rawLum[r][c] = lum;
+          if (lum < minL) minL = lum;
+          if (lum > maxL) maxL = lum;
+        }
+      }
+
+      const smoothedLum = Array.from({ length: rows }, () => new Float32Array(cols));
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const prev = rawLum[r][Math.max(0, c - 1)];
+          const curr = rawLum[r][c];
+          const next = rawLum[r][Math.min(cols - 1, c + 1)];
+          smoothedLum[r][c] = prev * 0.22 + curr * 0.56 + next * 0.22;
+        }
+      }
+
+      const span = Math.max(0.05, maxL - minL);
+      grid = [];
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          let lum = (smoothedLum[r][c] - minL) / span;
+          lum = Math.pow(Math.max(0, lum), 0.86);
+          lum = (lum - 0.5) * 1.45 + 0.5;
+          lum = Math.min(1, Math.max(0, lum));
+
+          const rPrev = Math.max(0, r - 1);
+          const rNext = Math.min(rows - 1, r + 1);
+          const cPrev = Math.max(0, c - 1);
+          const cNext = Math.min(cols - 1, c + 1);
+
+          const gx =
+            -smoothedLum[rPrev][cPrev] + smoothedLum[rPrev][cNext] +
+            -2 * smoothedLum[r][cPrev] + 2 * smoothedLum[r][cNext] +
+            -smoothedLum[rNext][cPrev] + smoothedLum[rNext][cNext];
+
+          const gy =
+            -smoothedLum[rPrev][cPrev] - 2 * smoothedLum[rPrev][c] - smoothedLum[rPrev][cNext] +
+            smoothedLum[rNext][cPrev] + 2 * smoothedLum[rNext][c] + smoothedLum[rNext][cNext];
+
+          const edgeMag = Math.min(1, Math.hypot(gx, gy) * 0.45);
+          const finalVal = Math.min(1, Math.max(0.08, lum * 0.82 + edgeMag * 0.3));
+          const gIdx = Math.min(glyphs.length - 1, Math.max(0, Math.floor(finalVal * glyphs.length)));
+
+          const [origR, origG, origB] = rawRGB[r][c];
+          const [cr, cg, cb] = boostSaturationAndBrightness(origR, origG, origB, 1.32, 36);
+
+          const jitter = Math.sin(r * 12.9898 + c * 78.233) * 43758.5453;
+          const rand01 = jitter - Math.floor(jitter);
+
+          // 0 = ডান থেকে (Right), 1 = বাম থেকে (Left), 2 = ওপর থেকে নিচে (Top-Down)
+          const dirType = (r + c + Math.floor(rand01 * 3)) % 3;
+          const startDelay = (r / rows) * 28 + (c / cols) * 22 + rand01 * 45;
+
+          grid.push({
+            row: r,
+            col: c,
+            char: glyphs[gIdx],
+            lum: finalVal,
+            r: cr,
+            g: cg,
+            b: cb,
+            dirType,
+            startDelay,
+            flockPhase: rand01 * Math.PI * 2,
+            flockSpeed: 0.03 + rand01 * 0.025
+          });
+        }
+      }
+    }
+
+    function toggleFaceZoom() {
+      faceZoomEnabled = !faceZoomEnabled;
+      targetZoom = faceZoomEnabled ? 2.05 : 1.0;
+      zoomBtn.textContent = faceZoomEnabled ? "Face Zoom: ON" : "Face Zoom: OFF";
+      zoomBtn.classList.toggle("active", faceZoomEnabled);
+    }
+
+    replayBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      startIntro();
+    });
+
+    zoomBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleFaceZoom();
+    });
+
+    canvas.addEventListener("click", () => {
+      toggleFaceZoom();
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "z" || e.key === "Z") {
+        toggleFaceZoom();
+      } else if (e.key === "r" || e.key === "R") {
+        startIntro();
+      }
+    });
+
+    function updatePointerFromClient(clientX, clientY) {
+      const { w } = getViewportSize();
+      pointer.x = clientX;
+      pointer.y = clientY;
+      pointer.active = true;
+      pointer.normX = Math.max(-1, Math.min(1, (clientX / Math.max(1, w)) * 2 - 1));
+    }
+
+    window.addEventListener("mousemove", (e) => {
+      updatePointerFromClient(e.clientX, e.clientY);
+    });
+
+    window.addEventListener("touchmove", (e) => {
+      if (e.touches && e.touches.length > 0) {
+        updatePointerFromClient(e.touches[0].clientX, e.touches[0].clientY);
+      }
+    }, { passive: true });
+
+    window.addEventListener("mouseleave", () => {
+      pointer.active = false;
+      pointer.normX = 0;
+    });
+
+    function resizeCanvas() {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const { w, h } = getViewportSize();
+
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      if (imageLoaded) {
+        const nextCols = getResponsiveCols();
+        const nextKey = `${nextCols}`;
+        if (nextKey !== lastBucketKey) {
+          cols = nextCols;
+          lastBucketKey = nextKey;
+          buildPortraitGrid();
+        }
+      }
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("orientationchange", () => {
+      setTimeout(resizeCanvas, 120);
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", resizeCanvas);
+    }
+    resizeCanvas();
+
+    function easeOutCubic(t) {
+      return 1 - Math.pow(1 - t, 3);
+    }
+
+    function render() {
+      frameCount += 1;
+
+      const { w: viewW, h: viewH } = getViewportSize();
+
+      ctx.fillStyle = "#040404";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      currentZoom += (targetZoom - currentZoom) * 0.08;
+      pointer.smoothEyeX += (pointer.normX - pointer.smoothEyeX) * 0.12;
+
+      if (imageLoaded && grid.length > 0) {
+        const isCompact = viewH < 520 || viewW < 480;
+        const hudReserve = isCompact ? 56 : Math.min(96, Math.max(72, viewH * 0.13));
+        const sidePadding = viewW < 480 ? 0.04 : 0.08;
+        const usableW = viewW * (1 - sidePadding);
+        const usableH = Math.max(120, viewH - hudReserve - Math.max(14, viewH * 0.03));
+
+        const baseFont = Math.max(3.2, Math.min(usableH / rows, usableW / (cols * 0.62)));
+        const fontSize = baseFont * currentZoom;
+        const lineHeight = fontSize * 1.05;
+        const charW = fontSize * 0.62;
+
+        const totalW = cols * charW;
+        const totalH = rows * lineHeight;
+
+        const focusScreenX = totalW * faceFocus.x;
+        const focusScreenY = totalH * faceFocus.y;
+        const zoomFactor = (currentZoom - 1) / Math.max(0.001, targetZoom - 1 || 1);
+
+        const defaultOriginX = (viewW - totalW) / 2;
+        const defaultOriginY = Math.max(8, (viewH - totalH - hudReserve) / 2);
+
+        const zoomedOriginX = viewW / 2 - focusScreenX;
+        const zoomedOriginY = viewH / 2 - focusScreenY;
+
+        const originX = defaultOriginX + (zoomedOriginX - defaultOriginX) * (faceZoomEnabled ? zoomFactor : currentZoom > 1.01 ? (currentZoom - 1) / 1.05 : 0);
+        const originY = defaultOriginY + (zoomedOriginY - defaultOriginY) * (faceZoomEnabled ? zoomFactor : currentZoom > 1.01 ? (currentZoom - 1) / 1.05 : 0);
+
+        ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+        ctx.textBaseline = "top";
+
+        const elapsed = frameCount - introStartFrame;
+        const fallDuration = 115;
+        const minDim = Math.min(viewW, viewH);
+        const interactScale = Math.max(0.55, Math.min(1.35, minDim / 720)) * currentZoom;
+        let allSettled = true;
+
+        for (let i = 0; i < grid.length; i++) {
+          const item = grid[i];
+
+          let localProgress = 1;
+          if (!introDone) {
+            const p = Math.max(0, Math.min(1, (elapsed - item.startDelay) / fallDuration));
+            localProgress = easeOutCubic(p);
+            if (localProgress < 1) {
+              allSettled = false;
+            }
+          }
+
+          const targetX = originX + item.col * charW;
+          const targetY = originY + item.row * lineHeight;
+
+          const inv = 1 - localProgress;
+          let startOffsetX = 0;
+          let startOffsetY = 0;
+
+          if (inv > 0) {
+            const spreadX = Math.min(viewW * 0.45, Math.max(8, viewW * 0.015 * (item.col % 10)));
+            const spreadY = Math.min(viewH * 0.35, Math.max(8, viewH * 0.015 * (item.row % 10)));
+
+            if (item.dirType === 0) {
+              // ডান দিক থেকে আসবে (Right -> Center)
+              startOffsetX = viewW * 0.52 + spreadX;
+              startOffsetY = Math.sin(item.row * 0.35 + item.flockPhase) * Math.min(24, viewH * 0.03);
+            } else if (item.dirType === 1) {
+              // বাম দিক থেকে আসবে (Left -> Center)
+              startOffsetX = -(viewW * 0.52 + spreadX);
+              startOffsetY = Math.cos(item.row * 0.35 + item.flockPhase) * Math.min(24, viewH * 0.03);
+            } else {
+              // ওপর থেকে নিচে আসবে (Top -> Down)
+              startOffsetX = Math.sin(frameCount * item.flockSpeed + item.flockPhase) * Math.min(16, viewW * 0.02);
+              startOffsetY = -(viewH * 0.42 + spreadY);
+            }
+          }
+
+          let drawX = targetX + startOffsetX * inv;
+          let drawY = targetY + startOffsetY * inv;
+
+          if (pointer.active && localProgress > 0.75) {
+            const dx = pointer.x - targetX;
+            const dy = pointer.y - targetY;
+            const dist = Math.hypot(dx, dy);
+            const rippleRadius = minDim * 0.16 * currentZoom;
+
+            if (dist < rippleRadius) {
+              const strength = 1 - dist / rippleRadius;
+              const waveAngle = dist * 0.09 - frameCount * 0.22;
+              const wavePush = Math.sin(waveAngle) * strength * strength * 11 * interactScale;
+              drawX += wavePush;
+              drawY += Math.cos(waveAngle * 0.8) * strength * strength * 6.5 * interactScale;
+            }
+          }
+
+          const normR = item.row / rows;
+          const normC = item.col / cols;
+          const isEyeRegion = normR > 0.22 && normR < 0.40 && normC > 0.22 && normC < 0.65;
+          const isUpperFace = normR > 0.16 && normR < 0.56 && normC > 0.18 && normC < 0.70;
+
+          if (isEyeRegion && item.lum > 0.12) {
+            drawX += pointer.smoothEyeX * 6.5 * interactScale;
+          } else if (isUpperFace && item.lum > 0.18) {
+            drawX += pointer.smoothEyeX * 2.2 * interactScale;
+          }
+
+          ctx.fillStyle = `rgb(${item.r}, ${item.g}, ${item.b})`;
+          ctx.fillText(item.char, drawX, drawY);
+        }
+
+        // ছবি পরিষ্কারভাবে সেট হয়ে যাওয়ার পর সবশেষে "Lamiya Esha" নামটি অ্যানিমেশন হয়ে নিচে আসবে
+        const nameStartFrame = 180;
+        let nameAllSettled = true;
+
+        if (nameParticles.length > 0 && !faceZoomEnabled && currentZoom < 1.15) {
+          const nameBlockW = Math.min(totalW * 1.05, viewW * 0.88);
+          const nameBlockH = Math.max(16, Math.min(nameBlockW * 0.145, hudReserve * 0.56, Math.max(16, viewH - (originY + totalH) - hudReserve * 0.65)));
+          const nameOriginX = Math.max(viewW * 0.06, Math.min(viewW * 0.94 - nameBlockW, originX + (totalW - nameBlockW) / 2));
+          const nameOriginY = Math.min(viewH - hudReserve - nameBlockH - 4, originY + totalH + Math.max(4, viewH * 0.01));
+
+          const nameElapsed = elapsed - nameStartFrame;
+          if (introDone || nameElapsed > -10) {
+            ctx.save();
+            const nFont = Math.max(5.5, nameBlockH / 16);
+            ctx.font = `700 ${nFont.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+            ctx.textBaseline = "top";
+
+            for (let i = 0; i < nameParticles.length; i++) {
+              const p = nameParticles[i];
+              const pProg = introDone
+                ? 1
+                : easeOutCubic(Math.max(0, Math.min(1, (nameElapsed - p.delay) / 65)));
+
+              if (pProg < 1) {
+                nameAllSettled = false;
+              }
+              if (pProg <= 0) continue;
+
+              const tx = nameOriginX + p.nx * nameBlockW;
+              const ty = nameOriginY + p.ny * nameBlockH;
+              const dropY = ty - Math.min(26, viewH * 0.035) * (1 - pProg);
+              const wave = Math.sin(p.ny * 8 + frameCount * 0.08) * 1.1;
+
+              const shade = Math.round(180 + p.lum * 75);
+              ctx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${pProg})`;
+              ctx.fillText(p.char, tx + wave, dropY);
+            }
+            ctx.restore();
+          } else {
+            nameAllSettled = false;
+          }
+        }
+
+        if (!introDone && allSettled && nameAllSettled) {
+          introDone = true;
+        }
+      }
+
+      requestAnimationFrame(render);
+    }
+  </script>
+</body>
+</html>
